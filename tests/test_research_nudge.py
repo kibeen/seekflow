@@ -47,6 +47,14 @@ class ResearchNudgeTest(unittest.TestCase):
         self.assertIn("`prior-art-research`", text)
         self.assertIn("접근법을 제시하기 전에", text)
 
+    def test_brainstorming_is_told_to_show_the_settled_design_as_html(self):
+        """The nudge names the step; the skill holds the step itself."""
+        text = self.context_for("superpowers:brainstorming")
+        self.assertIn("HTML 아티팩트", text)
+        self.assertIn("6단계", text)
+        skill = (ROOT / "skills" / "prior-art-research" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("## 6. 확정한 설계를 HTML 로 보이기", skill)
+
     def test_debugging_is_told_to_search_public_issues(self):
         text = self.context_for("superpowers:systematic-debugging")
         self.assertIn("공개 이슈", text)
