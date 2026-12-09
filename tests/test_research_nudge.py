@@ -52,8 +52,10 @@ class ResearchNudgeTest(unittest.TestCase):
         text = self.context_for("superpowers:brainstorming")
         self.assertIn("HTML 아티팩트", text)
         self.assertIn("6단계", text)
+        self.assertIn("그림 중심", text)
         skill = (ROOT / "skills" / "prior-art-research" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("## 6. 확정한 설계를 HTML 로 보이기", skill)
+        self.assertNotIn("그림과 사례", skill)
 
     def test_debugging_is_told_to_search_public_issues(self):
         text = self.context_for("superpowers:systematic-debugging")
