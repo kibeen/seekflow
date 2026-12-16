@@ -4,6 +4,7 @@
   python pr_merge_watch.py status <PR> [--repo owner/name]
   python pr_merge_watch.py wait   <PR> [--repo owner/name] [--no-auto] [--skip-ok]
                                        [--interval 60] [--timeout 0] [--grace 600]
+  python pr_merge_watch.py table  <PR>... [--repo owner/name] [--label <branch>=<name>]...
 
 --no-auto: the agent merges by itself once a person approved the head (no auto-merge). It is
   implied when the PR's last `step=open` marker says `mode=manual`.
@@ -18,6 +19,7 @@ needs the agent (a required check failed, a reviewer wrote, the branch fell behi
 the PR merged, ...) and then prints the same snapshot with `event` set. It never
 changes the pull request: every push, comment and merge stays an explicit command
 of the agent. All state lives in the PR itself, so a new session can run it again.
+`table` prints a markdown table of which features reached which branches (feature_table.py).
 
 Standard library only, no Node.js. Needs `gh` on PATH and Python 3.11 or newer.
 
@@ -1297,6 +1299,9 @@ def parse_duration(value, name):
     return int(m.group(1)) * _UNITS[m.group(2)]
 
 
+TABLE_USAGE = (
+    "usage: pr_merge_watch.py table <PR number|URL>... [--repo owner/name] [--label <branch>=<name>]..."
+)
 USAGE = (
     "usage: pr_merge_watch.py <status|wait> <PR number|URL> [--repo owner/name] [--no-auto] "
     "[--no-review] [--skip-ok[=check,...]] [--interval 60] [--timeout 0] [--grace 600]"
@@ -1351,12 +1356,53 @@ def parse_args(argv, repo_lookup=None):
     if not re.match(r"^\d+$", o["pr"]):
         raise UsageError("not a pull request number or URL: %s" % o["pr"])
     if not o["repo"]:
-        lookup = repo_lookup or (
-            lambda: gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"])
-        )
-        o["repo"] = lookup().strip()
+        o["repo"] = (repo_lookup or current_repo)().strip()
     o["number"] = int(o["pr"])
     return o
+
+
+def parse_table_args(argv):
+    repo, numbers, labels = None, [], {}
+    rest = list(argv)
+    while rest:
+        a = rest.pop(0)
+        if a in ("--repo", "--label"):
+            value = rest.pop(0) if rest else ""
+            pattern = r"[^/\s]+/[^/\s]+" if a == "--repo" else r"[^=]+=.+"
+            if not re.fullmatch(pattern, value):
+                raise UsageError("%s: %s\n%s" % (a, value or "값이 없다", TABLE_USAGE))
+            if a == "--label":
+                branch, name = value.split("=", 1)
+                labels[branch] = name
+                continue
+            named = value
+        else:
+            url = re.search(r"github\.com/([^/]+/[^/]+)/pull/(\d+)", a)
+            named, number = url.groups() if url else (None, a.lstrip("#"))
+            if not re.fullmatch(r"\d+", number):
+                raise UsageError("not a pull request number or URL: %s\n%s" % (a, TABLE_USAGE))
+            numbers.append(int(number))
+        if named and repo and named != repo:
+            raise UsageError("한 표에는 한 저장소의 PR 만 넣는다: %s, %s" % (repo, named))
+        repo = named or repo
+    if not numbers:
+        raise UsageError(TABLE_USAGE)
+    return repo or current_repo(), numbers, labels
+
+
+def current_repo():
+    return gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]).strip()
+
+
+def table(argv):
+    """Print the feature merge table. The module sits next to this file, wherever that was loaded from."""
+    repo, numbers, labels = parse_table_args(argv)
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import feature_table
+    sys.stdout.write(feature_table.render(repo, numbers, labels, gh))
+    return 0
 
 
 def log(message):
@@ -1381,6 +1427,8 @@ def mode_of(o, s):
 
 
 def run(argv):
+    if argv[:1] == ["table"]:
+        return table(argv[1:])
     o = parse_args(argv)
     cache = {}
 
