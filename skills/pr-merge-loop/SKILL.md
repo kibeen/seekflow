@@ -1,6 +1,6 @@
 ---
 name: pr-merge-loop
-description: pr-review-loop 의 머지 진행 조건(리뷰 self-approve, CI 통과, 평가의 합격 기준 충족)을 채운 PR 이나 사용자가 머지를 지시한 PR 을 열어 머지될 때까지 맡을 때 쓰는 절차. 조건이 차면 사용자에게 묻지 않고 시작한다. pr-review-loop 이 넘겨줄 때, 또는 "PR 열어줘", "auto-merge 켜줘", "머지까지 봐줘", "CI 통과까지 고쳐줘", "리뷰 코멘트 확인해줘", "PR 이어서 봐줘" 처럼 이미 올라간 PR 의 필수 CI 실패와 리뷰어 코멘트를 처리해 달라는 요청에 쓴다.
+description: pr-review-loop 의 머지 진행 조건(리뷰 self-approve, CI 통과, 평가의 합격 기준 충족)을 채운 PR 이나 사용자가 머지를 지시한 PR 을 열어 머지될 때까지 맡을 때 쓰는 절차. 조건이 차면 사용자에게 묻지 않고 시작한다. pr-review-loop 이 넘겨줄 때, 또는 "PR 열어줘", "auto-merge 켜줘", "머지까지 봐줘", "CI 통과까지 고쳐줘", "리뷰 코멘트 확인해줘", "PR 이어서 봐줘" 처럼 이미 올라간 PR 의 필수 CI 실패와 리뷰어 코멘트를 처리해 달라는 요청에 쓴다. "어디까지 머지됐어?", "기능별 머지 상태 알려줘" 처럼 머지 상태를 묻는 말에도 쓴다.
 ---
 
 # PR 머지 루프
@@ -29,7 +29,12 @@ base 규칙이 허용하는 머지. 예외는 둘이다.
 ```bash
 python "${CLAUDE_SKILL_DIR}/scripts/pr_merge_watch.py" status <PR> [--repo owner/name]   # 지금 상태 한 번
 python "${CLAUDE_SKILL_DIR}/scripts/pr_merge_watch.py" wait <PR> [--repo owner/name]     # 내가 할 일이 생길 때까지 기다림
+python "${CLAUDE_SKILL_DIR}/scripts/pr_merge_watch.py" table <PR> [--repo owner/name] [--label <브랜치>=<이름>]   # 기능별 머지 상태 표
 ```
+`table` 의 출력은 사용자에게 보고할 때 **그대로** 넣는다. 쓰는 법과 PR 본문의 `기능과 머지할 브랜치` 절 형식은 `pr-review-loop` 1단계의
+"기능별 머지 상태 표" 에 있다. 사용자가 머지 상태를 물으면 표에 남은 일과 정할 것만 덧붙여 답한다.
+이 질문 때문에 머지 절차를 새로 시작하거나 멈추지 않는다. 진행 중이던 절차는 답한 뒤 이어간다.
+
 `python` 이 없는 환경에서는 `python3` 로 바꿔 실행한다. 표준 라이브러리만 쓰므로 설치할 것은 없다.
 파이썬이 하한보다 낮으면 스크립트가 더 새 인터프리터를 찾아 같은 명령을 넘기고, 하나도 없으면
 `{"event": "error", "hint": "... 설치 명령"}` 을 돌려준다. 그 명령을 사용자에게 전하고 지시를 기다린다.
@@ -69,7 +74,7 @@ python "${CLAUDE_SKILL_DIR}/scripts/pr_merge_watch.py" wait <PR> [--repo owner/n
 
 ## 1. 열기
 1. `status` 를 돌리고 머지 방식을 정한다. 레포 규칙(레포 `CLAUDE.md`, 기여 문서)에 적힌 방식을 쓰고, 없으면 `repo.defaultMergeMethod` 를 쓴다.
-2. PR 본문을 리뷰어가 읽을 최종본으로 고친다(`gh pr edit <PR> --body-file <본문.md>`): 변경 요약, 테스트,
+2. PR 본문을 리뷰어가 읽을 최종본으로 고친다(`gh pr edit <PR> --body-file <본문.md>`): 변경 요약, 기능과 머지할 브랜치(없으면 넣는다), 테스트,
    평가 결과 요약과 결과 코멘트 링크, 평가한 커밋. 프로젝트의 글쓰기 규칙이 있으면 따른다.
 3. draft 면 `gh pr ready <PR>`.
 4. `status` 를 다시 돌려 `autoMerge.effect` 를 본다. open 코멘트는 2단계에서 `mode` 를 정한 뒤 **한 번** 올린다.
@@ -313,13 +318,13 @@ hold 코멘트는 질문을 한 줄로 적는다. open 코멘트를 올리기 �
      다시 한다(수정, 리뷰, CI 와 평가, 머지 진행 판정). 리뷰 라운드 상한은 새로 7회다. 그 7단계의 4 가 다시 차면 1단계부터 한다.
 
 ## 4. 끝
-`merged` 이벤트가 오거나 직접 머지가 성공하면 사용자에게 보고하고 끝낸다: 머지 커밋(`pr.mergeCommit`), 기준 커밋 뒤에
-추가된 커밋, 처리한 CI 실패와 리뷰 반영. `feedback.awaitingUser` 가 남아 있으면 보고에 넣고, 사용자가 승인한 문안은 머지 뒤에도 올린다.
+`merged` 이벤트가 오거나 직접 머지가 성공하면 사용자에게 보고하고 끝낸다: 기능별 머지 상태 표(`table`), 머지 커밋(`pr.mergeCommit`), 기준 커밋 뒤에
+추가된 커밋, 처리한 CI 실패와 리뷰 반영. 이 PR 이 머지됐어도 표에 `머지 전` 이 남은 기능은 남은 일로 적는다. `feedback.awaitingUser` 가 남아 있으면 보고에 넣고, 사용자가 승인한 문안은 머지 뒤에도 올린다.
 로컬 브랜치와 워크트리를 정리한다(squash 머지 뒤에는 `git branch -D`).
 원격 브랜치는 저장소의 자동 삭제 설정에 맡긴다.
 
 ## 멈추고 사용자에게 보고할 때
 프로젝트 규칙이 요구하는 허락(릴리스 브랜치 머지 등), 리뷰할 사람이 정해지지 않은 남의 저장소(2단계 "리뷰가 필수가 아닌 base" 의 4), 3.4 의 동작 변경, 같은 체크의 3회 실패, PR 과 무관한 실패의 재실패,
 `mode=unreviewed` 에서 돌릴 CI 가 없는 `ci_not_started`, 남이 끈 `auto_merge_off`, 남이 되돌린 `draft`, 직접 머지의 실패, 원인을 못 찾은 `stuck`, `closed`.
-보고에는 PR 링크, 지금 상태(`hint`), 선택지를 넣는다.
+보고에는 PR 링크, 지금 상태(`hint`), 기능별 머지 상태 표, 선택지를 넣는다.
 3.2 의 `안 고침` 문안은 사용자에게 묻되 감시는 멈추지 않는다.
