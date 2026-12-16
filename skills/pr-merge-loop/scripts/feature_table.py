@@ -198,6 +198,10 @@ def cell(repo, pulls, branch, targets, label, now, tz):
     The feature is merged when every PR that holds it is. Once a PR was made for this very
     branch, the ones made for its other branches do not count here. Without such a PR all of
     them do: they get here by way of the other branch, and a release may have carried only some.
+
+    The PR bodies do not say which part of a feature a PR holds. When a feature is split over
+    PRs and also ported, each part needs a name of its own (pr-review-loop says so): under one
+    name, a port of one part reads as a port of the whole feature.
     """
     traces = [(p, trace(repo, p, branch, targets)) for p in pulls]
     others = set(targets) - {branch}

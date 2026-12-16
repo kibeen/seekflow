@@ -250,6 +250,19 @@ class CellTest(unittest.TestCase):
                 "feat/next": ["c1", "c2"], "main": ["c3"], "head3": ["c1"]}))
             self.assertEqual(got[2][3:], [there, "머지 전 (#1 머지됨, #2 남음)"], second["state"])
 
+    def test_a_split_feature_is_ported_part_by_part(self):
+        """Each part has its own name, as pr-review-loop asks: only then does the missing port show."""
+        both, done = ["feat/next", "main"], dict(merged="2026-12-10T00:00:00Z")
+        got = rows(table([
+            pr(1, "a", "feat/next", body(("가: 서버", both), track=[2, 3]), **done),
+            pr(2, "b", "feat/next", body(("가: 화면", both)), **done),
+            pr(3, "a-main", "main", body(("가: 서버", both)), **done),
+        ], [1], {"feat/next": ["c1", "c2"], "main": ["c3"]}))
+        self.assertEqual(got[2:], [
+            ["1", "가: 서버", "#1, #3", "**머지됨** (12-10)", "**머지됨** (12-10)"],
+            ["2", "가: 화면", "#2", "**머지됨** (12-10)", "머지 전 (main용 PR 없음)"],
+        ])
+
     def test_a_second_pr_that_leads_nowhere_keeps_the_feature_unmerged(self):
         prs = [pr(1, "a", "main", body(("가", ["main"]), track=[2]), merged="2026-12-10T00:00:00Z"),
                pr(2, "b", "wip", body(("가", ["main"])))]
