@@ -57,7 +57,8 @@ def parse_body(text):
         if tracked:
             track += [int(n) for n in re.findall(r"#(\d+)", tracked.group(1))]
         elif feature:
-            features.append((feature.group(1), re.findall(r"`([^`]+)`", feature.group(2))))
+            branches = re.findall(r"`([^`]+)`", feature.group(2))
+            features.append((feature.group(1), list(dict.fromkeys(branches))))
         else:
             unread.append(line)
     if not found:
@@ -103,7 +104,12 @@ class Repository:
 
     def has_branch(self, branch):
         path = "repos/%s/branches/%s" % (self.repo, quote(branch, safe=""))
-        return self._gh(["api", path, "--jq", ".name"]).strip() == branch
+        answer = self._gh(["api", path, "--jq", ".name"]).strip()
+        if answer == branch or not answer.startswith("{"):
+            return answer == branch  # another name: GitHub redirects a renamed branch
+        if str(json.loads(answer).get("status")) == "404":
+            return False
+        raise TableError("`%s` 브랜치가 있는지 확인하지 못했다: %s" % (branch, answer[:200]))
 
     def default_branch(self):
         return self._gh([
@@ -171,8 +177,10 @@ def _note(trace_, label):
     """A line for an open PR whose own merge does not bring the feature to the branch."""
     route = trace_.route
     if trace_.kind == "stale":
-        return "#%d: base 가 이미 머지된 #%d 브랜치다. %s까지 가려면 base 를 바꿔야 한다." % (
-            route[0]["number"], route[1]["number"], label)
+        return (
+            "#%d: base 가 이미 머지된 #%d 브랜치다. %s까지 가는 PR 이 없다. base 를 바꾸거나, "
+            "계속 쓰는 브랜치면 PR 본문의 `%s` 절에 그 브랜치도 적는다."
+        ) % (route[0]["number"], route[1]["number"], label, SECTION)
     if len(route) < 2:
         return None
     rest = ", ".join("#%d" % p["number"] for p in route[1:])
@@ -187,19 +195,21 @@ def _numbers(pulls):
 def cell(repo, pulls, branch, targets, label, now, tz):
     """(text, notes): what the table says about one feature in one branch it has to reach.
 
-    The feature is merged when every PR that holds it is. A PR made for another of its
-    branches does not count here, even when it would get here by way of that branch.
+    The feature is merged when every PR that holds it is. Once a PR was made for this very
+    branch, the ones made for its other branches do not count here. Without such a PR all of
+    them do: they get here by way of the other branch, and a release may have carried only some.
     """
     traces = [(p, trace(repo, p, branch, targets)) for p in pulls]
     others = set(targets) - {branch}
     live = [(p, t) for p, t in traces if t]
-    live = [(p, t) for p, t in live if not others & set(t.through)] or live
+    direct = [(p, t) for p, t in live if not others & set(t.through)]
+    live = direct or live
     landed = [(p, t) for p, t in live if t.kind == "landed"]
     lost = [p for p, t in live if t.kind == "lost"]
     left = [(p, t) for p, t in live if t.kind in ("pending", "stale")]
     nowhere = [
-        p for p, t in traces
-        if t is None and p["state"] != "CLOSED" and not any(trace(repo, p, o, targets) for o in others)
+        p for p, t in traces if t is None and p["state"] != "CLOSED"
+        and not (direct and any(trace(repo, p, o, targets) for o in others))
     ]
     notes = [n for n in (_note(t, label) for _, t in left) if n]
     if landed and (left or nowhere):

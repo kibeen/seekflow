@@ -189,7 +189,7 @@ class CellTest(unittest.TestCase):
             pr(1, "a", "main", merged="2026-12-10T00:00:00Z"), pr(2, "b", "a", body(("가", ["main"]))),
         ], [2], {"main": ["c1"]})
         self.assertEqual(rows(text)[2][-1], "머지 전")
-        self.assertIn("\n#2: base 가 이미 머지된 #1 브랜치다. main까지 가려면 base 를 바꿔야 한다.\n", text)
+        self.assertIn("\n#2: base 가 이미 머지된 #1 브랜치다. main까지 가는 PR 이 없다.", text)
 
     def test_a_long_lived_base_released_before_is_not_a_stale_base(self):
         text = table([
@@ -240,6 +240,16 @@ class CellTest(unittest.TestCase):
         both = [first, pr(2, "b", "main", body(("가", ["main"])), merged="2026-12-12T00:00:00Z")]
         self.assertEqual(self.cell(both, contains={"main": ["c1", "c2"]}), "**머지됨** (12-12)")
 
+    def test_a_release_between_two_prs_of_one_feature_carried_only_the_first(self):
+        text = body(("가", ["feat/next", "main"]), track=[2])
+        release = pr(3, "feat/next", "main", merged="2026-12-11T00:00:00Z")
+        first = pr(1, "a", "feat/next", text, merged="2026-12-10T00:00:00Z")
+        for second, there in ((pr(2, "b", "feat/next", text), "머지 전 (#1 머지됨, #2 남음)"),
+                              (pr(2, "b", "feat/next", text, merged="2026-12-12T00:00:00Z"), "**머지됨** (12-12)")):
+            got = rows(table([first, second, release], [1], {
+                "feat/next": ["c1", "c2"], "main": ["c3"], "head3": ["c1"]}))
+            self.assertEqual(got[2][3:], [there, "머지 전 (#1 머지됨, #2 남음)"], second["state"])
+
     def test_a_second_pr_that_leads_nowhere_keeps_the_feature_unmerged(self):
         prs = [pr(1, "a", "main", body(("가", ["main"]), track=[2]), merged="2026-12-10T00:00:00Z"),
                pr(2, "b", "wip", body(("가", ["main"])))]
@@ -286,6 +296,23 @@ class BodyTest(unittest.TestCase):
                      "함께 추적할 PR: https://github.com/acme/engine/pull/2", "함께 추적할 PR: other/repo#2",
                      "함께 추적할 PR: #2,\n#3", "함께 추적할 PR:", "### 나중에\n- 나: `main`"):
             self.refused("## 기능과 머지할 브랜치\n- 가: `main`\n" + line, line.split("\n")[-1 if "#3" in line else 0])
+
+    def test_a_branch_written_twice_is_one_column(self):
+        text = body(("가", ["main", "main"]))
+        self.assertEqual(rows(table([pr(1, "a", "main", text)], [1], {"main": []}))[0], ["", "기능", "PR", "main"])
+
+    def test_an_api_error_is_not_read_as_a_missing_branch(self):
+        fake = FakeGitHub([pr(1, "a", "main", body(("가", ["main"])))], {"main": []})
+
+        def limited(args):
+            if args[0] == "api":
+                return '{"message":"API rate limit exceeded","status":"403"}'
+            return fake(args)
+
+        with self.assertRaises(t.TableError) as e:
+            t.render("acme/engine", [1], {}, limited, now=NOW, tz=timezone.utc)
+        self.assertIn("rate limit", str(e.exception))
+        self.assertNotIn("본문을 고친", str(e.exception))
 
     def test_the_heading_level_and_crlf_do_not_matter(self):
         text = "### 기능과 머지할 브랜치\r\n* 가: 나: `main`\r\n### 테스트\r\n- 없음\r\n"
