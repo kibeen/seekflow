@@ -202,6 +202,9 @@ def cell(repo, pulls, branch, targets, label, now, tz):
     The PR bodies do not say which part of a feature a PR holds. When a feature is split over
     PRs and also ported, each part needs a name of its own (pr-review-loop says so): under one
     name, a port of one part reads as a port of the whole feature.
+
+    While a PR made for this branch is open the feature counts as unmerged, even if its
+    content already came in another way.
     """
     traces = [(p, trace(repo, p, branch, targets)) for p in pulls]
     others = set(targets) - {branch}
