@@ -28,6 +28,7 @@ def _load(name):
 w = _load("pr_merge_watch")
 t = _load("feature_table")
 
+LOST = "확인 필요 (#1 의 머지 커밋을 찾지 못함)"
 NOW = datetime(2026, 12, 20, tzinfo=timezone.utc)
 
 
@@ -51,7 +52,7 @@ def pr(number, head, base, text="", merged=None, state=None, **over):
 
 
 class FakeGitHub:
-    """Answers the three questions the table asks; `contains` maps a ref to the commits in it."""
+    """Answers the questions the table asks; `contains` maps a ref to the commits in it."""
 
     def __init__(self, prs, contains=None, default="main"):
         self.prs, self.contains, self.default, self.calls = prs, contains or {}, default, []
@@ -68,6 +69,9 @@ class FakeGitHub:
         if args[:2] == ["pr", "list"]:
             head = args[args.index("--head") + 1]
             return json.dumps([p for p in self.prs if p["headRefName"] == head])
+        if args[0] == "api" and "/branches/" in args[1]:
+            name = unquote(args[1].split("/branches/")[1])
+            return name + "\n" if name in self.contains else '{"message":"Branch not found","status":"404"}'
         if args[0] == "api":
             ref, commit = unquote(args[1].split("/compare/")[1]).split("...")
             if ref not in self.contains:
@@ -97,7 +101,7 @@ class ReportedLayoutTest(unittest.TestCase):
             pr(43, "fix/session", "feat/next", body(("로그인 만료 처리", ["feat/next", "main"])),
                merged="2026-12-15T06:53:12Z"),
         ]
-        self.contains = {"feat/next": ["c43"], "main": [], "feat/files": ["c42", "c43"]}
+        self.contains = {"feat/next": ["c43"], "main": [], "feat/files": ["c42", "c43"], "head41": ["c42", "c43"]}
 
     def test_the_whole_table(self):
         self.assertEqual(
@@ -141,7 +145,7 @@ class CellTest(unittest.TestCase):
         text = table([
             pr(1, "a", "b", body(("가", ["feat/next"])), merged="2026-12-10T00:00:00Z"),
             pr(2, "b", "sync"), pr(9, "sync", "feat/next"),
-        ], [1], {"feat/next": []})
+        ], [1], {"feat/next": [], "head2": ["c1"]})
         self.assertEqual(rows(text)[2][-1], "머지 전 (#2 브랜치에는 머지됨)")
         self.assertIn("\n#2: #9 브랜치 위에 있다. feat/next까지 #9 도 머지돼야 한다.\n", text)
 
@@ -169,7 +173,41 @@ class CellTest(unittest.TestCase):
 
     def test_a_merge_the_branch_no_longer_contains_is_not_called_merged(self):
         prs = [pr(1, "a", "feat/next", body(("가", ["feat/next"])), merged="2026-12-10T00:00:00Z")]
-        self.assertEqual(self.cell(prs), "확인 필요 (#1 의 머지 커밋이 이 브랜치에 없음)")
+        self.assertEqual(self.cell(prs), LOST)
+
+    def test_a_carrier_that_was_force_pushed_is_not_called_unmerged(self):
+        """The feature may well be in the branch under another commit, so neither answer is safe."""
+        a = pr(1, "a", "carrier", body(("가", ["feat/next"])), merged="2026-12-10T00:00:00Z")
+        for carrier in (pr(2, "carrier", "feat/next", merged="2026-12-18T00:00:00Z"),
+                        pr(2, "carrier", "feat/next")):
+            self.assertEqual(
+                self.cell([a, carrier], contains={"feat/next": ["c2"], "head2": []}), LOST, carrier["state"])
+
+    def test_an_open_pr_left_on_the_branch_of_a_merged_one(self):
+        """It needs another base, not another PR."""
+        text = table([
+            pr(1, "a", "main", merged="2026-12-10T00:00:00Z"), pr(2, "b", "a", body(("가", ["main"]))),
+        ], [2], {"main": ["c1"]})
+        self.assertEqual(rows(text)[2][-1], "머지 전")
+        self.assertIn("\n#2: base 가 이미 머지된 #1 브랜치다. main까지 가려면 base 를 바꿔야 한다.\n", text)
+
+    def test_a_long_lived_base_released_before_is_not_a_stale_base(self):
+        text = table([
+            pr(1, "a", "feat/next", body(("가", ["feat/next", "main"]))),
+            pr(2, "feat/next", "main", merged="2026-11-01T00:00:00Z"),
+        ], [1], {"feat/next": [], "main": ["c2"]})
+        self.assertEqual(rows(text)[2][3:], ["머지 전", "머지 전 (main용 PR 없음)"])
+
+    def test_the_first_release_that_carried_the_feature_gives_the_date(self):
+        prs = [
+            pr(1, "a", "feat/next", body(("가", ["main"])), merged="2026-11-05T00:00:00Z"),
+            pr(2, "feat/next", "main", merged="2026-11-01T00:00:00Z"),
+            pr(4, "feat/next", "main", merged="2026-12-12T00:00:00Z"),
+            pr(3, "feat/next", "main", merged="2026-11-20T00:00:00Z"),
+        ]
+        self.assertEqual(
+            self.cell(prs, contains={"feat/next": ["c1"], "main": ["c2", "c3", "c4"], "head2": [],
+                                     "head3": ["c1"], "head4": ["c1"]}), "**머지됨** (11-20)")
 
     def test_a_pr_closed_without_merging(self):
         prs = [pr(1, "a", "feat/next", body(("가", ["feat/next"])), state="CLOSED")]
@@ -192,6 +230,30 @@ class CellTest(unittest.TestCase):
         ]
         got = rows(table(prs, [1], {"feat/next": ["c1"], "main": []}))
         self.assertEqual(got[2:], [["1", "가", "#1, #2", "**머지됨** (12-10)", "머지 전"]])
+
+    def test_a_feature_split_over_two_prs_is_merged_when_both_are(self):
+        done = dict(merged="2026-12-10T00:00:00Z")
+        first = pr(1, "a", "main", body(("가", ["main"]), track=[2]), **done)
+        for base in ("main", "a"):
+            got = self.cell([first, pr(2, "b", base, body(("가", ["main"])))], contains={"main": ["c1"]})
+            self.assertEqual(got, "머지 전 (#1 머지됨, #2 남음)", base)
+        both = [first, pr(2, "b", "main", body(("가", ["main"])), merged="2026-12-12T00:00:00Z")]
+        self.assertEqual(self.cell(both, contains={"main": ["c1", "c2"]}), "**머지됨** (12-12)")
+
+    def test_a_second_pr_that_leads_nowhere_keeps_the_feature_unmerged(self):
+        prs = [pr(1, "a", "main", body(("가", ["main"]), track=[2]), merged="2026-12-10T00:00:00Z"),
+               pr(2, "b", "wip", body(("가", ["main"])))]
+        self.assertEqual(self.cell(prs, contains={"main": ["c1"]}), "머지 전 (#1 머지됨, #2 남음)")
+
+    def test_the_pr_for_one_branch_does_not_hold_back_the_other(self):
+        """main is synced into feat/next by an open PR, but the feature has its own PR there."""
+        prs = [
+            pr(1, "a", "feat/next", body(("가", ["feat/next", "main"]), track=[2]), merged="2026-12-10T00:00:00Z"),
+            pr(2, "a-main", "main", body(("가", ["feat/next", "main"]))),
+            pr(3, "main", "feat/next"),
+        ]
+        got = rows(table(prs, [1], {"feat/next": ["c1"], "main": []}))
+        self.assertEqual(got[2][3:], ["**머지됨** (12-10)", "머지 전"])
 
     def test_branches_that_point_at_each_other_do_not_loop(self):
         prs = [pr(1, "a", "b", body(("가", ["main"]))), pr(2, "b", "a")]
@@ -219,6 +281,12 @@ class BodyTest(unittest.TestCase):
     def test_a_feature_without_a_branch(self):
         self.refused("## 기능과 머지할 브랜치\n- 가: `main`\n- 나", "- 나")
 
+    def test_any_line_that_is_not_read_stops_the_table(self):
+        for line in ("1. 나: `main`", "+ 나: `main`", "나: `main`", "**함께 추적할 PR**: #2",
+                     "함께 추적할 PR: https://github.com/acme/engine/pull/2", "함께 추적할 PR: other/repo#2",
+                     "함께 추적할 PR: #2,\n#3", "함께 추적할 PR:", "### 나중에\n- 나: `main`"):
+            self.refused("## 기능과 머지할 브랜치\n- 가: `main`\n" + line, line.split("\n")[-1 if "#3" in line else 0])
+
     def test_the_heading_level_and_crlf_do_not_matter(self):
         text = "### 기능과 머지할 브랜치\r\n* 가: 나: `main`\r\n### 테스트\r\n- 없음\r\n"
         self.assertEqual(rows(table([pr(1, "a", "main", text)], [1], {"main": []}))[2][1], "가: 나")
@@ -229,8 +297,8 @@ class BodyTest(unittest.TestCase):
 
     def test_a_branch_that_does_not_exist_is_an_error(self):
         with self.assertRaises(t.TableError) as e:
-            table([pr(1, "a", "main", body(("가", ["mian"])), merged="2026-12-10T00:00:00Z")], [1], {"main": ["c1"]})
-        self.assertIn("mian", str(e.exception))
+            table([pr(1, "a", "main", body(("가", ["mian"])))], [1], {"main": []})
+        self.assertIn("#1: `mian`", str(e.exception))
 
 
 class CommandTest(unittest.TestCase):
@@ -283,7 +351,7 @@ class SkillTextTest(unittest.TestCase):
     def test_only_the_standard_library(self):
         source = (SCRIPTS / "feature_table.py").read_text(encoding="utf-8")
         imports = set(re.findall(r"^(?:from|import)\s+([A-Za-z_][\w.]*)", source, re.M))
-        self.assertEqual(imports - {"__future__", "datetime", "json", "re", "urllib.parse"}, set())
+        self.assertEqual(imports - {"__future__", "datetime", "json", "re", "typing", "urllib.parse"}, set())
 
 
 if __name__ == "__main__":

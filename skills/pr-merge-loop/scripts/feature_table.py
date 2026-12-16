@@ -19,14 +19,15 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
+from typing import NamedTuple
 from urllib.parse import quote
 
 SECTION = "기능과 머지할 브랜치"
 TRACK = "함께 추적할 PR"
 
-_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*$")
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*$")
 _FEATURE_RE = re.compile(r"^[-*]\s+(.+?)\s*:\s*(`[^`]+`(?:\s*,\s*`[^`]+`)*)$")
-_TRACK_RE = re.compile(r"^(?:[-*]\s+)?%s\s*:(.*)$" % TRACK)
+_TRACK_RE = re.compile(r"^(?:[-*]\s+)?%s\s*:\s*(#\d+(?:\s*,\s*#\d+)*)$" % TRACK)
 _PR_FIELDS = (
     "number,title,state,body,baseRefName,headRefName,headRefOid,mergedAt,mergeCommit,isCrossRepository"
 )
@@ -37,28 +38,34 @@ class TableError(Exception):
 
 
 def parse_body(text):
-    """The features of a PR body as ([(name, [branch, ...]), ...], [tracked PR number, ...])."""
+    """The features of a PR body as ([(name, [branch, ...]), ...], [tracked PR number, ...]).
+
+    Every line of the section has to be one of the two forms. Whatever is not read is an
+    error, because a feature or a tracked PR that drops out here is missing from the table.
+    """
     text = re.sub(r"<!--.*?-->", "", (text or "").replace("\r\n", "\n"), flags=re.S)
-    inside, found, features, track, unread = False, False, [], [], []
+    level, found, features, track, unread = 0, False, [], [], []
     for line in (raw.strip() for raw in text.split("\n")):
         heading = _HEADING_RE.match(line)
-        if heading:
-            inside = heading.group(1) == SECTION
-            found = found or inside
+        if heading and not (level and len(heading.group(1)) > level):
+            level = len(heading.group(1)) if heading.group(2) == SECTION else 0
+            found = found or bool(level)
             continue
-        if not inside or not line:
+        if not level or not line:
             continue
         tracked, feature = _TRACK_RE.match(line), _FEATURE_RE.match(line)
         if tracked:
             track += [int(n) for n in re.findall(r"#(\d+)", tracked.group(1))]
         elif feature:
             features.append((feature.group(1), re.findall(r"`([^`]+)`", feature.group(2))))
-        elif re.match(r"^[-*]\s", line):
+        else:
             unread.append(line)
     if not found:
         raise TableError("본문에 `## %s` 절이 없다" % SECTION)
     if unread:
-        raise TableError("`- <기능>: `<브랜치>`` 형식이 아닌 줄이 있다: %s" % " / ".join(unread))
+        raise TableError(
+            "`## %s` 절에는 `- 기능: `브랜치`, `브랜치`` 줄과 `%s: #번호, #번호` 줄만 쓴다. 읽지 못한 줄: %s"
+            % (SECTION, TRACK, " / ".join(unread)))
     if not features:
         raise TableError("`## %s` 절에 기능이 없다" % SECTION)
     return features, track
@@ -94,44 +101,65 @@ class Repository:
             self._contains[key] = status in ("identical", "behind")
         return self._contains[key]
 
+    def has_branch(self, branch):
+        path = "repos/%s/branches/%s" % (self.repo, quote(branch, safe=""))
+        return self._gh(["api", path, "--jq", ".name"]).strip() == branch
+
     def default_branch(self):
         return self._gh([
             "repo", "view", self.repo, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name",
         ]).strip()
 
 
-def landing(repo, pull, branch, seen=()):
-    """The PR whose merge brought `pull` into `branch`, or None.
+class Trace(NamedTuple):
+    """How far one PR got towards one branch."""
+
+    kind: str  # landed, pending, stale, lost
+    at: str | None = None  # landed: when; None when no PR says so
+    route: tuple = ()  # pending: the open PRs still to merge, in order; stale: the open PR, the merged one
+    through: tuple = ()  # the branches passed on the way
+
+
+def trace(repo, pull, branch, targets, seen=()):
+    """Follow `pull` from its base to `branch`; None when no PR leads there.
 
     A carrier that was squashed leaves no trace of the feature's own commit in the branch,
-    so the commit is looked up in the carrier's head instead and the carrier is followed.
+    so the commit is looked up in the carrier's head and the carrier is followed instead.
     """
-    if pull["state"] != "MERGED" or pull["number"] in seen:
+    if pull["state"] == "CLOSED" or pull["number"] in seen:
         return None
-    commit = pull["mergeCommit"]["oid"]
-    if pull["baseRefName"] == branch:
-        return pull if repo.contains(branch, commit) else None
-    for carrier in repo.pulls_from(pull["baseRefName"]):
-        if carrier["state"] == "MERGED" and repo.contains(carrier["headRefOid"], commit):
-            found = landing(repo, carrier, branch, tuple(seen) + (pull["number"],))
-            if found:
-                return found
-    return None
-
-
-def carriers(repo, pull, branch, seen=()):
-    """The open PRs `pull` still has to travel through to reach `branch`; None when no PR leads there."""
-    if pull["baseRefName"] == branch:
-        return []
-    if pull["number"] in seen:
-        return None
-    for carrier in repo.pulls_from(pull["baseRefName"]):
-        if carrier["state"] != "OPEN":
+    base, is_open = pull["baseRefName"], pull["state"] == "OPEN"
+    commit = None if is_open else pull["mergeCommit"]["oid"]
+    if base == branch:
+        if is_open:
+            return Trace("pending", route=(pull,))
+        return Trace("landed", at=pull["mergedAt"]) if repo.contains(branch, commit) else Trace("lost")
+    found = []
+    for carrier in repo.pulls_from(base):
+        onward = trace(repo, carrier, branch, targets, tuple(seen) + (pull["number"],))
+        if onward is None:
             continue
-        rest = carriers(repo, carrier, branch, tuple(seen) + (pull["number"],))
-        if rest is not None:
-            return [carrier] + rest
-    return None
+        onward = onward._replace(through=(base,) + onward.through)
+        carrier_open = carrier["state"] == "OPEN"
+        if not is_open:
+            if repo.contains(carrier["headRefOid"], commit):
+                found.append(onward)
+            elif carrier_open or pull["mergedAt"] <= carrier["mergedAt"]:
+                # It was merged into this branch while the carrier was open, yet it is not there:
+                # the branch was rewritten, and the feature may be in it under another commit.
+                found.append(Trace("lost", through=onward.through))
+        elif carrier_open:
+            found.append(onward._replace(route=(pull,) + onward.route) if onward.kind == "pending" else onward)
+        elif base not in targets:
+            # A long-lived branch was merged before and will be again; any other is finished.
+            found.append(Trace("stale", route=(pull, carrier), through=onward.through))
+    landed = [t for t in found if t.kind == "landed"]
+    if landed:
+        return min(landed, key=lambda t: t.at or "~")
+    if not is_open and repo.contains(branch, commit):
+        return Trace("landed", through=(base,))
+    order = ("pending", "lost", "stale")
+    return min(found, key=lambda t: order.index(t.kind), default=None)
 
 
 def _day(stamp, now, tz):
@@ -139,8 +167,12 @@ def _day(stamp, now, tz):
     return at.strftime("%m-%d" if at.year == now.astimezone(tz).year else "%Y-%m-%d")
 
 
-def _stacked(route, label):
-    """A line for an open PR whose own merge does not reach the branch yet."""
+def _note(trace_, label):
+    """A line for an open PR whose own merge does not bring the feature to the branch."""
+    route = trace_.route
+    if trace_.kind == "stale":
+        return "#%d: base 가 이미 머지된 #%d 브랜치다. %s까지 가려면 base 를 바꿔야 한다." % (
+            route[0]["number"], route[1]["number"], label)
     if len(route) < 2:
         return None
     rest = ", ".join("#%d" % p["number"] for p in route[1:])
@@ -148,34 +180,52 @@ def _stacked(route, label):
         route[0]["number"], route[1]["number"], label, rest)
 
 
-def cell(repo, pulls, branch, label, now, tz):
-    """(text, note): what the table says about one feature in one branch it has to reach."""
-    for pull in pulls:
-        found = landing(repo, pull, branch)
-        if found:
-            return "**머지됨** (%s)" % _day(found["mergedAt"], now, tz), None
-    merged = [p for p in pulls if p["state"] == "MERGED"]
-    for pull in merged:
-        if pull["baseRefName"] == branch:
-            return "확인 필요 (#%d 의 머지 커밋이 이 브랜치에 없음)" % pull["number"], None
-    if any(repo.contains(branch, p["mergeCommit"]["oid"]) for p in merged):
-        return "**머지됨**", None
-    for pull in pulls:
-        route = carriers(repo, pull, branch) if pull["state"] != "CLOSED" else None
-        if route is None:
-            continue
-        if pull["state"] == "MERGED":
-            return "머지 전 (#%d 브랜치에는 머지됨)" % route[0]["number"], _stacked(route, label)
-        return "머지 전", _stacked([pull] + route, label)
-    for pull in pulls:
-        if pull["state"] == "CLOSED" and carriers(repo, pull, branch) is not None:
-            return "머지 전 (#%d 닫힘)" % pull["number"], None
-    return "머지 전 (%s용 PR 없음)" % label, None
+def _numbers(pulls):
+    return ", ".join("#%d" % n for n in dict.fromkeys(p["number"] for p in pulls))
+
+
+def cell(repo, pulls, branch, targets, label, now, tz):
+    """(text, notes): what the table says about one feature in one branch it has to reach.
+
+    The feature is merged when every PR that holds it is. A PR made for another of its
+    branches does not count here, even when it would get here by way of that branch.
+    """
+    traces = [(p, trace(repo, p, branch, targets)) for p in pulls]
+    others = set(targets) - {branch}
+    live = [(p, t) for p, t in traces if t]
+    live = [(p, t) for p, t in live if not others & set(t.through)] or live
+    landed = [(p, t) for p, t in live if t.kind == "landed"]
+    lost = [p for p, t in live if t.kind == "lost"]
+    left = [(p, t) for p, t in live if t.kind in ("pending", "stale")]
+    nowhere = [
+        p for p, t in traces
+        if t is None and p["state"] != "CLOSED" and not any(trace(repo, p, o, targets) for o in others)
+    ]
+    notes = [n for n in (_note(t, label) for _, t in left) if n]
+    if landed and (left or nowhere):
+        return "머지 전 (%s 머지됨, %s 남음)" % (
+            _numbers(p for p, _ in landed), _numbers([p for p, _ in left] + nowhere)), notes
+    if left:
+        if all(p["state"] == "MERGED" for p, _ in left):
+            return "머지 전 (%s 브랜치에는 머지됨)" % _numbers(t.route[0] for _, t in left), notes
+        return "머지 전", notes
+    if lost:
+        return "확인 필요 (%s 의 머지 커밋을 찾지 못함)" % _numbers(lost), []
+    if landed:
+        days = [t.at for _, t in landed]
+        return "**머지됨**" + ("" if None in days else " (%s)" % _day(max(days), now, tz)), []
+    closed = [
+        p for p in pulls
+        if p["state"] == "CLOSED" and trace(repo, dict(p, state="OPEN"), branch, targets)
+    ]
+    if closed:
+        return "머지 전 (%s 닫힘)" % _numbers(closed), []
+    return "머지 전 (%s용 PR 없음)" % label, []
 
 
 def collect(repo, numbers):
     """Every feature of the given PRs and of the PRs they track: {name: (branches, pulls)}."""
-    features, queue, seen, broken = {}, list(numbers), set(), []
+    features, queue, seen, broken, known = {}, list(numbers), set(), [], {}
     while queue:
         number = queue.pop(0)
         if number in seen:
@@ -187,6 +237,11 @@ def collect(repo, numbers):
         except TableError as e:
             broken.append("#%d: %s" % (number, e))
             continue
+        for branch in dict.fromkeys(b for _, branches in found for b in branches):
+            if branch not in known:
+                known[branch] = repo.has_branch(branch)
+            if not known[branch]:
+                broken.append("#%d: `%s` 브랜치가 저장소에 없다" % (number, branch))
         for name, branches in found:
             wanted, pulls = features.setdefault(name, ([], []))
             wanted += [b for b in branches if b not in wanted]
@@ -225,9 +280,8 @@ def render(repo_name, numbers, labels, gh, now=None, tz=None):
             if branch not in branches:
                 row.append("대상 아님")
                 continue
-            text, note = cell(repo, pulls, branch, labels.get(branch, branch), now, tz)
+            text, more = cell(repo, pulls, branch, branches, labels.get(branch, branch), now, tz)
             row.append(escape(text))
-            if note and note not in notes:
-                notes.append(note)
+            notes += [n for n in more if n not in notes]
         out += line(row)
     return out + "".join("\n" + n + "\n" for n in notes)
