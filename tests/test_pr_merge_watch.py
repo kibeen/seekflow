@@ -161,6 +161,17 @@ class MarkerTest(unittest.TestCase):
         self.assertIsNone(w.parse_marker("plain comment"))
         self.assertIsNone(w.parse_marker("<!-- pr-review-loop -->"))
 
+    def test_parse_marker_ignores_the_heading_title_that_follows_it(self):
+        """The skills put a `## <title>` line right under the marker; state comes from the marker alone."""
+        self.assertEqual(
+            w.parse_marker(
+                "<!-- pr-review-loop step=open round=1 sha=abc mode=unreviewed -->\n"
+                "## 진행: 절차 충족, 리뷰 없이 머지\n"
+                "절차 충족(리뷰 self-approve 라운드 2, CI 통과, 평가 없음). 기준 커밋 abc"
+            ),
+            {"step": "open", "round": "1", "sha": "abc", "mode": "unreviewed"},
+        )
+
     def test_ts_reads_offsets_and_rejects_junk(self):
         """Date.parse's stand-in: the watcher compares these numbers to decide what is settled."""
         self.assertEqual(w.ts("2026-01-01T00:00:00Z"), 1767225600000)
