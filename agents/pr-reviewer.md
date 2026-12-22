@@ -45,7 +45,7 @@ N≥2 면 직전 라운드의 Must fix 가 실제로 고쳐졌는지 항목마�
 임시 파일에 아래 형식으로 쓰고 `gh pr comment <PR> --repo <repo> --body-file <파일>` 로 올린다.
 ```
 <!-- pr-review-loop step=review round=<N> sha=<headRefOid> -->
-## 리뷰 (라운드 N) — VERDICT: APPROVE | CHANGES_REQUESTED
+## 리뷰 (라운드 N) — VERDICT: APPROVE | CHANGES_REQUESTED, Must fix <개수>
 
 ### 직전 라운드 반영 확인   (N≥2 일 때만)
 - [M1] 고쳐짐 / 안 고쳐짐: <근거>
@@ -85,10 +85,12 @@ COMMENT: <코멘트 URL>
 아래 형식의 코멘트를 올린다. 하나라도 어긋나거나 판단할 수 없으면 `이의` 다.
 ```
 <!-- pr-review-loop step=poc round=<평가 코멘트 순번> sha=<headRefOid> -->
-평가 확인: 커밋 <평가 커밋>, 동의 | 이의
+## 평가 확인: 동의 | 이의
+커밋 <평가 커밋>
 - <합격 기준>: <측정값> → 충족 | 미달 | 확인 불가
 <이의면 사유>
 ```
+제목(`##` 줄)은 PR 대화에서 크게 보이는 머리글이다. 위 두 형식의 제목 줄을 그대로 쓰고, 근거와 커밋 해시는 제목에 넣지 않는다.
 `round` 는 이 PR 의 `step=poc` 코멘트 수에 1 을 더한 값이다. 마지막에 정확히 이 두 줄로 끝낸다.
 ```
 CONFIRM: AGREE | DISAGREE
