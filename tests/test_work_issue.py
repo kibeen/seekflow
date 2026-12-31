@@ -29,6 +29,15 @@ class WorkIssueTest(unittest.TestCase):
             for pointer in pointers:
                 self.assertIn(pointer, skill(name), name)
 
+    def test_a_taken_over_pr_is_checked_for_missing_results_whatever_its_state(self):
+        """pr-review-loop sends an open or held PR to pr-merge-loop, so the check has to
+        come before that split and exist on the other side too."""
+        section = "빠진 결과 채우기"
+        self.assertIn("### " + section, skill("work-issue"))
+        review = skill("pr-review-loop")
+        self.assertLess(review.index(section), review.index("`step=open` 이 있으면"))
+        self.assertIn(section, skill("pr-merge-loop"))
+
     def test_the_pr_body_line_is_spelled_the_same_everywhere(self):
         for name in ("work-issue", "pr-review-loop", "pr-merge-loop"):
             self.assertIn("작업 이슈:", skill(name), name)
