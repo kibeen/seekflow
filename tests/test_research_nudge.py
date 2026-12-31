@@ -57,6 +57,12 @@ class ResearchNudgeTest(unittest.TestCase):
         self.assertIn("## 6. 확정한 설계를 HTML 로 보이기", skill)
         self.assertNotIn("그림과 사례", skill)
 
+    def test_both_skills_are_told_to_settle_the_work_issue_first(self):
+        for name in ("superpowers:brainstorming", "superpowers:systematic-debugging"):
+            text = self.context_for(name)
+            self.assertIn("스킬 `work-issue`", text, name)
+            self.assertIn("새 코멘트", text, name)
+
     def test_debugging_is_told_to_search_public_issues(self):
         text = self.context_for("superpowers:systematic-debugging")
         self.assertIn("공개 이슈", text)
