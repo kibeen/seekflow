@@ -1,5 +1,5 @@
 {
-  "description": "When a design or debugging skill loads, add when to research outside before choosing an approach.",
+  "description": "When a design or debugging skill loads, add that the work needs an issue and when to research outside before choosing an approach.",
   "hooks": {
     "PostToolUse": [
       {

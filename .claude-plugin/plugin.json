@@ -1,6 +1,6 @@
 {
   "name": "seekflow",
-  "description": "설계 전에 대표 시스템과 논문을 조사해 더 나은 설계를 찾고, 구현 PR 을 draft 리뷰부터 머지까지 끌고 가는 절차. 스킬 prior-art-research, pr-review-loop, pr-merge-loop 와 리뷰 서브에이전트 pr-reviewer.",
+  "description": "설계 전에 대표 시스템과 논문을 조사해 더 나은 설계를 찾고, 구현 PR 을 draft 리뷰부터 머지까지 끌고 가고, 작업마다 담당 이슈를 두어 실험 결과를 코멘트로 남기는 절차. 스킬 work-issue, prior-art-research, pr-review-loop, pr-merge-loop 와 리뷰 서브에이전트 pr-reviewer.",
   "author": {
     "name": "Jung Kibeen"
   },
